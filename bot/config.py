@@ -5,6 +5,7 @@ Loads settings from .env file and provides defaults.
 """
 
 import os
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -34,14 +35,29 @@ class Config:
 
     @classmethod
     def validate(cls) -> list[str]:
-        """Check required config. Returns list of error messages."""
+        """Check required config. Returns list of error messages (empty = OK)."""
         errors = []
+
+        # Telegram
         if not cls.TELEGRAM_BOT_TOKEN:
             errors.append("TELEGRAM_BOT_TOKEN is not set")
-        if not cls.WORKSPACE_DIR:
-            errors.append("WORKSPACE_DIR is not set")
-        if not Path(cls.WORKSPACE_DIR).is_dir():
-            errors.append(f"WORKSPACE_DIR does not exist: {cls.WORKSPACE_DIR}")
         if not cls.ALLOWED_TELEGRAM_IDS:
             errors.append("ALLOWED_TELEGRAM_IDS is not set (no users can interact)")
+
+        # Workspace
+        if not cls.WORKSPACE_DIR:
+            errors.append("WORKSPACE_DIR is not set")
+        else:
+            ws = Path(cls.WORKSPACE_DIR)
+            if not ws.is_dir():
+                errors.append(f"WORKSPACE_DIR does not exist: {cls.WORKSPACE_DIR}")
+            elif not os.access(cls.WORKSPACE_DIR, os.R_OK | os.W_OK):
+                errors.append(f"WORKSPACE_DIR is not readable/writable: {cls.WORKSPACE_DIR}")
+            if not (ws / ".git").is_dir():
+                errors.append(f"WORKSPACE_DIR is not a git repo (no .git/): {cls.WORKSPACE_DIR}")
+
+        # Claude CLI
+        if not shutil.which("claude"):
+            errors.append("claude CLI not found in PATH")
+
         return errors

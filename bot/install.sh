@@ -69,6 +69,10 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     GATEWAY_PLIST="$HOME/Library/LaunchAgents/com.claude-agent.gateway.plist"
     SCHEDULER_PLIST="$HOME/Library/LaunchAgents/com.claude-agent.scheduler.plist"
 
+    # Detect PATH and OAUTH token for launchd environment
+    CURRENT_PATH="$(echo $PATH)"
+    OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
     # Generate gateway plist
     cat > "$GATEWAY_PLIST" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -84,6 +88,15 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     </array>
     <key>WorkingDirectory</key>
     <string>${SCRIPT_DIR}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>${CURRENT_PATH}</string>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>CLAUDE_CODE_OAUTH_TOKEN</key>
+        <string>${OAUTH_TOKEN}</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -111,6 +124,15 @@ PLIST
     </array>
     <key>WorkingDirectory</key>
     <string>${SCRIPT_DIR}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>${CURRENT_PATH}</string>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>CLAUDE_CODE_OAUTH_TOKEN</key>
+        <string>${OAUTH_TOKEN}</string>
+    </dict>
     <key>StartInterval</key>
     <integer>60</integer>
     <key>StandardOutPath</key>

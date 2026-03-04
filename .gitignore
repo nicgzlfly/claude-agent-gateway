@@ -2,8 +2,9 @@
 bot/.env
 .env
 
-# Logs
-bot/logs/*.log
+# Logs & locks
+bot/logs/
+.claude-sessions/
 
 # Python
 __pycache__/

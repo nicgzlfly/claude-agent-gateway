@@ -1,7 +1,0 @@
-# 港股关注列表
-symbols: []
-# 示例:
-# - symbol: "0700.HK"
-#   notes: "腾讯"
-#   alert_above: 400
-#   alert_below: 300

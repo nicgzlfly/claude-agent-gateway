@@ -3,35 +3,44 @@ Claude Agent Gateway — Scheduled Task Executor
 
 Triggered by launchd/cron every minute. Reads schedules.yaml,
 checks if any task should run at the current time, and if so:
-  1. Invokes Claude Code CLI with the task's prompt
-  2. Sends the result to Telegram
+  1. Acquires a file lock (prevents overlapping runs)
+  2. Invokes Claude Code CLI with the task's prompt
+  3. Sends the result to Telegram
 
 This script is stateless — it determines what to run purely from
 the current time and the schedule configuration.
 """
 
+import fcntl
 import logging
-import os
-import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
-import requests
 import yaml
-from dotenv import load_dotenv
 
-# Load config
-load_dotenv(Path(__file__).parent / ".env")
-
-WORKSPACE = os.getenv("WORKSPACE_DIR", "")
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+from config import Config
+from claude_cli import invoke_claude, git_sync_async, send_telegram
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 log = logging.getLogger("scheduler")
+
+LOCK_FILE = Path(__file__).parent / "logs" / ".scheduler.lock"
+
+
+def acquire_lock():
+    """Acquire exclusive file lock. Returns file handle or None if already locked."""
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
 
 
 def load_schedules() -> dict:
@@ -46,16 +55,7 @@ def load_schedules() -> dict:
 
 
 def should_run(schedule: dict, now: datetime) -> bool:
-    """
-    Check if the current time matches the schedule.
-
-    Supported fields:
-      - hour (int): must match current hour
-      - minute (int): must match current minute
-      - weekday (int): must match current weekday (0=Mon, 6=Sun)
-      - weekday_range (list[int]): current weekday must be in list
-      - monthday (int): must match current day of month
-    """
+    """Check if the current time matches the schedule."""
     if "hour" in schedule and now.hour != schedule["hour"]:
         return False
     if "minute" in schedule and now.minute != schedule["minute"]:
@@ -69,94 +69,46 @@ def should_run(schedule: dict, now: datetime) -> bool:
     return True
 
 
-def invoke_claude(prompt: str, timeout: int = 300) -> str:
-    """Call Claude Code CLI in non-interactive mode."""
-    try:
-        result = subprocess.run(
-            ["claude", "-p", prompt, "--cwd", WORKSPACE],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        output = result.stdout.strip()
-        return output if output else "(Claude returned empty output)"
-    except subprocess.TimeoutExpired:
-        return f"⚠️ Claude Code timed out (exceeded {timeout}s)."
-    except FileNotFoundError:
-        return "❌ Claude Code CLI not found."
-    except Exception as e:
-        return f"❌ Error: {e}"
+def main():
+    # Validate config
+    errors = Config.validate()
+    if errors:
+        for e in errors:
+            log.error(f"Config error: {e}")
+        sys.exit(1)
 
-
-def send_telegram(text: str):
-    """Send a message to the configured Telegram chat."""
-    if not BOT_TOKEN or not CHAT_ID:
-        log.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not configured")
+    # File lock to prevent overlapping runs
+    lock_fh = acquire_lock()
+    if lock_fh is None:
+        log.info("Another scheduler instance is running, skipping")
         return
 
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    max_len = 4000
-    for i in range(0, len(text), max_len):
-        try:
-            resp = requests.post(
-                url,
-                json={
-                    "chat_id": CHAT_ID,
-                    "text": text[i : i + max_len],
-                    "parse_mode": "Markdown",
-                },
-                timeout=30,
-            )
-            if not resp.ok:
-                # Retry without Markdown if it fails (in case of formatting issues)
-                requests.post(
-                    url,
-                    json={"chat_id": CHAT_ID, "text": text[i : i + max_len]},
-                    timeout=30,
-                )
-        except Exception as e:
-            log.error(f"Failed to send Telegram message: {e}")
-
-
-def git_sync():
-    """Auto-commit and push workspace changes. Fails silently."""
     try:
-        subprocess.run(["git", "add", "-A"], cwd=WORKSPACE, capture_output=True, timeout=30)
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-        subprocess.run(
-            ["git", "commit", "-m", f"auto: scheduled task {timestamp}"],
-            cwd=WORKSPACE,
-            capture_output=True,
-            timeout=30,
-        )
-        subprocess.run(["git", "push"], cwd=WORKSPACE, capture_output=True, timeout=60)
-    except Exception as e:
-        log.warning(f"git sync failed: {e}")
+        now = datetime.now()
+        schedules = load_schedules()
+        tasks = schedules.get("tasks", [])
 
+        if not tasks:
+            return
 
-def main():
-    now = datetime.now()
-    schedules = load_schedules()
-    tasks = schedules.get("tasks", [])
+        for task in tasks:
+            schedule = task.get("schedule", {})
+            if should_run(schedule, now):
+                name = task.get("name", "unnamed")
+                prompt = task.get("prompt", "")
 
-    if not tasks:
-        return  # No tasks configured, exit silently
+                if not prompt:
+                    log.warning(f"Task '{name}' has no prompt, skipping")
+                    continue
 
-    for task in tasks:
-        schedule = task.get("schedule", {})
-        if should_run(schedule, now):
-            name = task.get("name", "unnamed")
-            prompt = task.get("prompt", "")
-
-            if not prompt:
-                log.warning(f"Task '{name}' has no prompt, skipping")
-                continue
-
-            log.info(f"Running scheduled task: {name}")
-            result = invoke_claude(prompt)
-            send_telegram(f"⏰ *[{name}]*\n\n{result}")
-            git_sync()
-            log.info(f"Task '{name}' completed")
+                log.info(f"Running scheduled task: {name}")
+                result = invoke_claude(prompt, timeout=Config.CLAUDE_SCHEDULER_TIMEOUT)
+                send_telegram(f"⏰ *[{name}]*\n\n{result}")
+                git_sync_async(commit_prefix=f"auto: scheduled [{name}]")
+                log.info(f"Task '{name}' completed")
+    finally:
+        fcntl.flock(lock_fh, fcntl.LOCK_UN)
+        lock_fh.close()
 
 
 if __name__ == "__main__":
