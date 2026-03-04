@@ -26,8 +26,11 @@ from telegram.ext import (
 )
 
 from config import Config
+from telegram.constants import ChatAction
+
 from claude_cli import (
     invoke_claude,
+    invoke_claude_stream,
     git_sync_async,
     get_session_prompt,
     save_to_session,
@@ -111,8 +114,62 @@ async def cmd_status(update: Update, context):
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
+async def _stream_claude_to_telegram(update: Update, prompt: str) -> str:
+    """Run Claude with streaming, update Telegram message in real-time."""
+    await update.message.chat.send_action(ChatAction.TYPING)
+    placeholder = await update.message.reply_text("🧠 思考中...")
+
+    loop = asyncio.get_event_loop()
+    result_text = ""
+    last_edited = ""
+    edit_interval = 2.0  # seconds between edits
+    last_edit_time = 0.0
+
+    def _stream_generator():
+        return list(invoke_claude_stream(prompt))
+
+    # Run streaming in executor, collect chunks
+    chunks = await loop.run_in_executor(None, _stream_generator)
+
+    import time
+    for text in chunks:
+        result_text = text
+        now = time.time()
+        # Throttle edits to avoid Telegram rate limits
+        if now - last_edit_time >= edit_interval and text != last_edited:
+            preview = text[:4000] + "..." if len(text) > 4000 else text
+            try:
+                await placeholder.edit_text(preview)
+                last_edited = text
+                last_edit_time = now
+            except Exception:
+                pass  # Telegram edit errors are non-fatal
+
+    # Final update with complete text
+    if not result_text:
+        result_text = "⚠️ Claude returned empty output."
+
+    if result_text != last_edited:
+        max_len = 4000
+        if len(result_text) <= max_len:
+            try:
+                await placeholder.edit_text(result_text)
+            except Exception:
+                pass
+        else:
+            # Long response: edit first chunk, send rest as new messages
+            try:
+                await placeholder.edit_text(result_text[:max_len])
+            except Exception:
+                pass
+            for i in range(max_len, len(result_text), max_len):
+                await update.message.reply_text(result_text[i : i + max_len])
+
+    return result_text
+
+
 async def handle_text(update: Update, context):
-    """Text message -> Claude Code -> reply."""
+    """Text message -> Claude Code -> reply (streaming)."""
     if not is_authorized(update):
         return
 
@@ -124,17 +181,15 @@ async def handle_text(update: Update, context):
         await update.message.reply_text("⏳ Claude is processing another request, please wait...")
 
     async with _claude_lock:
-        # Build prompt with session context
         session_ctx = get_session_prompt(user_id)
         prompt = f"{session_ctx}用户通过 Telegram 发来消息:\n{user_msg}"
 
-        result = await asyncio.get_event_loop().run_in_executor(None, invoke_claude, prompt)
+        result = await _stream_claude_to_telegram(update, prompt)
 
-        # Save to session
         save_to_session(user_id, "user", user_msg)
         save_to_session(user_id, "assistant", result[:2000])
 
-        await send_response(update, result)
+        git_sync_async(commit_prefix="auto: telegram sync")
 
 
 async def handle_photo(update: Update, context):
@@ -157,13 +212,11 @@ async def handle_photo(update: Update, context):
     log.info(f"Photo from {user_id}: {filename}")
 
     async with _claude_lock:
-        result = await asyncio.get_event_loop().run_in_executor(
-            None, invoke_claude,
-            f"用户发送了图片，已保存到 {filepath}，用户说: {caption}\n请读取这张图片并分析。",
-        )
+        prompt = f"用户发送了图片，已保存到 {filepath}，用户说: {caption}\n请读取这张图片并分析。"
+        result = await _stream_claude_to_telegram(update, prompt)
         save_to_session(user_id, "user", f"[图片] {caption}")
         save_to_session(user_id, "assistant", result[:2000])
-        await send_response(update, result)
+        git_sync_async(commit_prefix="auto: telegram sync")
 
 
 async def handle_document(update: Update, context):
@@ -188,13 +241,11 @@ async def handle_document(update: Update, context):
     log.info(f"Document from {user_id}: {filename}")
 
     async with _claude_lock:
-        result = await asyncio.get_event_loop().run_in_executor(
-            None, invoke_claude,
-            f"用户发送了文件 {filepath}，文件名: {safe_name}，用户说: {caption}\n请读取并处理这个文件。",
-        )
+        prompt = f"用户发送了文件 {filepath}，文件名: {safe_name}，用户说: {caption}\n请读取并处理这个文件。"
+        result = await _stream_claude_to_telegram(update, prompt)
         save_to_session(user_id, "user", f"[文件: {safe_name}] {caption}")
         save_to_session(user_id, "assistant", result[:2000])
-        await send_response(update, result)
+        git_sync_async(commit_prefix="auto: telegram sync")
 
 
 def main():

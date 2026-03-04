@@ -9,10 +9,12 @@ Shared functions for gateway.py and scheduler.py:
 
 import json
 import logging
+import os
 import subprocess
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Generator
 
 import requests
 
@@ -45,6 +47,60 @@ def invoke_claude(prompt: str, timeout: int | None = None) -> str:
         return "❌ Claude Code CLI not found. Is it installed and in PATH?"
     except Exception as e:
         return f"❌ Error invoking Claude: {e}"
+
+
+def invoke_claude_stream(prompt: str, timeout: int | None = None) -> Generator[str, None, None]:
+    """Call Claude Code CLI with streaming output. Yields accumulated text chunks."""
+    if timeout is None:
+        timeout = Config.CLAUDE_TIMEOUT
+    workspace = Config.WORKSPACE_DIR
+    env = os.environ.copy()
+    env.pop("CLAUDECODE", None)
+
+    try:
+        proc = subprocess.Popen(
+            ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=workspace,
+            env=env,
+        )
+
+        accumulated = ""
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            if event.get("type") == "assistant":
+                msg = event.get("message", {})
+                for block in msg.get("content", []):
+                    if block.get("type") == "text":
+                        accumulated = block["text"]
+                        yield accumulated
+            elif event.get("type") == "result":
+                result_text = event.get("result", "")
+                if result_text and result_text != accumulated:
+                    yield result_text
+
+        proc.wait(timeout=10)
+
+        if not accumulated:
+            stderr = proc.stderr.read()[:300] if proc.stderr else ""
+            yield f"⚠️ Claude returned empty output.\nstderr: {stderr}"
+
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        yield f"⚠️ Claude Code timed out (exceeded {timeout}s)."
+    except FileNotFoundError:
+        yield "❌ Claude Code CLI not found. Is it installed and in PATH?"
+    except Exception as e:
+        yield f"❌ Error invoking Claude: {e}"
 
 
 def _git_sync(commit_prefix: str = "auto: sync"):
