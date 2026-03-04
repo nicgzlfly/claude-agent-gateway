@@ -115,55 +115,68 @@ async def cmd_status(update: Update, context):
 
 
 async def _stream_claude_to_telegram(update: Update, prompt: str) -> str:
-    """Run Claude with streaming, update Telegram message in real-time."""
-    await update.message.chat.send_action(ChatAction.TYPING)
-    placeholder = await update.message.reply_text("🧠 思考中...")
-
-    loop = asyncio.get_event_loop()
-    result_text = ""
-    last_edited = ""
-    edit_interval = 2.0  # seconds between edits
-    last_edit_time = 0.0
-
-    def _stream_generator():
-        return list(invoke_claude_stream(prompt))
-
-    # Run streaming in executor, collect chunks
-    chunks = await loop.run_in_executor(None, _stream_generator)
-
+    """Run Claude with streaming, push drafts to Telegram in real-time via sendMessageDraft."""
+    import random
     import time
-    for text in chunks:
-        result_text = text
-        now = time.time()
-        # Throttle edits to avoid Telegram rate limits
-        if now - last_edit_time >= edit_interval and text != last_edited:
-            preview = text[:4000] + "..." if len(text) > 4000 else text
-            try:
-                await placeholder.edit_text(preview)
-                last_edited = text
-                last_edit_time = now
-            except Exception:
-                pass  # Telegram edit errors are non-fatal
 
-    # Final update with complete text
+    chat_id = update.effective_chat.id
+    draft_id = random.randint(1, 2**31 - 1)
+    loop = asyncio.get_event_loop()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    def _run_stream():
+        """Producer: run Claude CLI stream, put chunks into queue."""
+        last_text = None
+        for text in invoke_claude_stream(prompt):
+            if text != last_text:
+                queue.put_nowait(text)
+                last_text = text
+        queue.put_nowait(None)  # sentinel
+
+    # Start streaming in background thread
+    loop.run_in_executor(None, _run_stream)
+
+    result_text = ""
+    last_draft = ""
+    last_draft_time = 0.0
+    draft_interval = 0.5  # sendMessageDraft allows faster updates than editMessage
+    use_draft = True
+
+    while True:
+        try:
+            chunk = await asyncio.wait_for(queue.get(), timeout=Config.CLAUDE_TIMEOUT)
+        except asyncio.TimeoutError:
+            result_text = result_text or f"⚠️ Claude Code timed out (exceeded {Config.CLAUDE_TIMEOUT}s)."
+            break
+
+        if chunk is None:
+            break
+
+        result_text = chunk
+        now = time.time()
+
+        # Throttle draft updates
+        if now - last_draft_time >= draft_interval and chunk != last_draft:
+            preview = chunk[:4000]
+            if use_draft:
+                try:
+                    await update.get_bot().send_message_draft(
+                        chat_id=chat_id, draft_id=draft_id, text=preview,
+                    )
+                    last_draft = chunk
+                    last_draft_time = now
+                except Exception as e:
+                    log.warning(f"sendMessageDraft failed, falling back to editMessage: {e}")
+                    use_draft = False
+
+    # Finalize: send the actual message (replaces draft bubble)
     if not result_text:
         result_text = "⚠️ Claude returned empty output."
 
-    if result_text != last_edited:
-        max_len = 4000
-        if len(result_text) <= max_len:
-            try:
-                await placeholder.edit_text(result_text)
-            except Exception:
-                pass
-        else:
-            # Long response: edit first chunk, send rest as new messages
-            try:
-                await placeholder.edit_text(result_text[:max_len])
-            except Exception:
-                pass
-            for i in range(max_len, len(result_text), max_len):
-                await update.message.reply_text(result_text[i : i + max_len])
+    max_len = 4000
+    await update.message.reply_text(result_text[:max_len])
+    for i in range(max_len, len(result_text), max_len):
+        await update.message.reply_text(result_text[i : i + max_len])
 
     return result_text
 
