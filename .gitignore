@@ -1,0 +1,19 @@
+# Environment
+bot/.env
+.env
+
+# Logs
+bot/logs/*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
