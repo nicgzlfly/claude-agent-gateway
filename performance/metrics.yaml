@@ -1,0 +1,16 @@
+# 绩效指标追踪
+# AI 助手会定期更新此文件
+
+current_month: ""
+total_trades: 0
+win_rate: 0
+avg_discipline_score: 0
+
+# 月度记录
+months: []
+# - month: "2026-03"
+#   trades: 0
+#   wins: 0
+#   losses: 0
+#   pnl: 0
+#   avg_discipline: 0

@@ -1,0 +1,66 @@
+# Investload — 定时任务配置
+# scheduler.py 每分钟执行一次，匹配到的任务会被触发
+#
+# Schedule fields:
+#   hour (0-23), minute (0-59), weekday (0=Mon..6=Sun),
+#   weekday_range [list], monthday (1-31)
+
+tasks:
+  - name: "美股收盘汇总"
+    schedule:
+      hour: 5
+      minute: 30
+      weekday_range: [0, 1, 2, 3, 4]
+    prompt: |
+      美股已收盘。请：
+      1. 读取 watchlist/us-stocks.yaml 中的关注标的
+      2. 搜索今日市场数据（NASDAQ、SPX、VIX 的开盘/最高/最低/收盘）
+      3. 读取 thesis/active/ 中与美股相关的论点
+      4. 生成简洁的收盘汇总报告
+      格式要求：适合 Telegram 阅读，使用 emoji 标记重点
+
+  - name: "论点状态检查"
+    schedule:
+      hour: 9
+      minute: 0
+    prompt: |
+      每日论点巡检。请：
+      1. 读取 thesis/active/ 中所有论点文件
+      2. 检查每个论点的「最后检查」日期
+      3. 超过 3 天未更新的论点 → 标记提醒
+      4. 检查触发条件是否可能已被满足
+      5. 读取 thesis/frameworks/ 如果今天是每月1号
+      输出简洁的状态报告
+
+  - name: "推特早报"
+    schedule:
+      hour: 8
+      minute: 0
+    prompt: |
+      读取 reference/twitter-lists.yaml 中的关注列表。
+      读取 insights/tweets/ 最近 3 天的推文记录。
+      生成一份简短的推特信息摘要，标注与活跃论点相关的内容。
+
+  - name: "周度总结"
+    schedule:
+      hour: 10
+      minute: 0
+      weekday: 5
+    prompt: |
+      本周总结。请：
+      1. 读取本周 journal/ 中的所有日志
+      2. 读取本周 trades/ 中的交易记录
+      3. 汇总：交易笔数、盈亏、纪律执行评分
+      4. 论点进展回顾
+      5. 生成周度报告
+
+  - name: "月度框架回顾"
+    schedule:
+      hour: 10
+      minute: 0
+      monthday: 1
+    prompt: |
+      月度回顾。请：
+      1. 读取 thesis/frameworks/ 中所有年度框架
+      2. 读取本月 performance/ 数据
+      3. 提醒用户回顾大级别思考是否需要更新

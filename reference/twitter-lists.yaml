@@ -1,0 +1,12 @@
+# 推特关注列表 — 用于定时汇总和机会扫描
+lists:
+  - name: "交易员"
+    accounts: []
+    # - handle: "example_trader"
+    #   focus: "crypto"
+
+  - name: "宏观分析"
+    accounts: []
+
+  - name: "期权"
+    accounts: []

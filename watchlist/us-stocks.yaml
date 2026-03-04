@@ -1,0 +1,7 @@
+# 美股关注列表
+symbols: []
+# 示例:
+# - symbol: NVDA
+#   notes: "AI 芯片龙头"
+#   alert_above: 950
+#   alert_below: 850
