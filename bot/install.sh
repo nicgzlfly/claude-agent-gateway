@@ -8,22 +8,21 @@ echo "=== Claude Agent Gateway — Install ==="
 echo ""
 
 # 1. Find Python 3.10+ (prefer highest version available)
-PYTHON=""
+BASE_PYTHON=""
 for py in python3.13 python3.12 python3.11 python3.10 python3; do
     if command -v "$py" &> /dev/null; then
-        PY_VER=$("$py" -c "import sys; print(sys.version_info[:2])" 2>/dev/null)
         PY_MAJOR=$("$py" -c "import sys; print(sys.version_info[1])" 2>/dev/null)
         if [ "$PY_MAJOR" -ge 10 ] 2>/dev/null; then
-            PYTHON="$(which "$py")"
+            BASE_PYTHON="$(which "$py")"
             break
         fi
     fi
 done
-if [ -z "$PYTHON" ]; then
+if [ -z "$BASE_PYTHON" ]; then
     echo "❌ Python 3.10+ not found. Please install Python 3.10 or newer."
     exit 1
 fi
-echo "✅ Python found: $PYTHON ($($PYTHON --version))"
+echo "✅ Python found: $BASE_PYTHON ($($BASE_PYTHON --version))"
 
 # 2. Check Claude Code CLI
 if ! command -v claude &> /dev/null; then
@@ -34,11 +33,16 @@ if ! command -v claude &> /dev/null; then
 fi
 echo "✅ Claude Code CLI found"
 
-# 3. Install Python dependencies
-echo ""
+# 3. Set up venv and install Python dependencies
+VENV_DIR="${SCRIPT_DIR}/.venv"
+if [ ! -d "$VENV_DIR" ]; then
+    echo "Creating virtual environment..."
+    "$BASE_PYTHON" -m venv "$VENV_DIR"
+fi
+PYTHON="${VENV_DIR}/bin/python3"
 echo "Installing Python dependencies..."
 "$PYTHON" -m pip install -r requirements.txt --quiet
-echo "✅ Dependencies installed"
+echo "✅ Dependencies installed (venv: $VENV_DIR)"
 
 # 4. Check .env
 if [ ! -f .env ]; then
