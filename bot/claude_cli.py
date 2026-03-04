@@ -28,10 +28,11 @@ def invoke_claude(prompt: str, timeout: int | None = None) -> str:
     workspace = Config.WORKSPACE_DIR
     try:
         result = subprocess.run(
-            ["claude", "-p", prompt, "--cwd", workspace],
+            ["claude", "-p", prompt],
             capture_output=True,
             text=True,
             timeout=timeout,
+            cwd=workspace,
         )
         output = result.stdout.strip()
         if not output:
