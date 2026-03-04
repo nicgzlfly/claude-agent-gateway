@@ -126,21 +126,26 @@ async def _stream_claude_to_telegram(update: Update, prompt: str) -> str:
 
     def _run_stream():
         """Producer: run Claude CLI stream, put chunks into queue."""
-        last_text = None
         for text in invoke_claude_stream(prompt):
-            if text != last_text:
-                queue.put_nowait(text)
-                last_text = text
+            queue.put_nowait(text)
         queue.put_nowait(None)  # sentinel
 
     # Start streaming in background thread
     loop.run_in_executor(None, _run_stream)
 
     result_text = ""
-    last_draft = ""
     last_draft_time = 0.0
-    draft_interval = 0.5  # sendMessageDraft allows faster updates than editMessage
+    draft_interval = 0.5
+    draft_count = 0
     use_draft = True
+    bot = update.get_bot()
+    pending_draft: asyncio.Task | None = None
+
+    async def _send_draft(text: str):
+        try:
+            await bot.send_message_draft(chat_id=chat_id, draft_id=draft_id, text=text)
+        except Exception as e:
+            log.warning(f"sendMessageDraft failed: {e}")
 
     while True:
         try:
@@ -155,19 +160,23 @@ async def _stream_claude_to_telegram(update: Update, prompt: str) -> str:
         result_text = chunk
         now = time.time()
 
-        # Throttle draft updates
-        if now - last_draft_time >= draft_interval and chunk != last_draft:
-            preview = chunk[:4000]
-            if use_draft:
-                try:
-                    await update.get_bot().send_message_draft(
-                        chat_id=chat_id, draft_id=draft_id, text=preview,
-                    )
-                    last_draft = chunk
-                    last_draft_time = now
-                except Exception as e:
-                    log.warning(f"sendMessageDraft failed, falling back to editMessage: {e}")
-                    use_draft = False
+        # Fire-and-forget draft: don't block queue consumption
+        if use_draft and now - last_draft_time >= draft_interval:
+            # Wait for previous draft to finish before sending new one
+            if pending_draft and not pending_draft.done():
+                continue  # skip this draft, previous still in flight
+            pending_draft = asyncio.create_task(_send_draft(result_text[:4000]))
+            last_draft_time = now
+            draft_count += 1
+
+    # Wait for last in-flight draft, then send final state
+    if pending_draft:
+        await pending_draft
+    if use_draft and result_text:
+        await _send_draft(result_text[:4000])
+        draft_count += 1
+
+    log.info(f"Stream done: {len(result_text)} chars, {draft_count} drafts sent")
 
     # Finalize: send the actual message (replaces draft bubble)
     if not result_text:
