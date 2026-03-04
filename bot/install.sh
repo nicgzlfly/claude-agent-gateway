@@ -7,12 +7,23 @@ cd "$SCRIPT_DIR"
 echo "=== Claude Agent Gateway — Install ==="
 echo ""
 
-# 1. Check Python
-if ! command -v python3 &> /dev/null; then
-    echo "❌ Python 3 not found. Please install Python 3.10+"
+# 1. Find Python 3.10+ (prefer highest version available)
+PYTHON=""
+for py in python3.13 python3.12 python3.11 python3.10 python3; do
+    if command -v "$py" &> /dev/null; then
+        PY_VER=$("$py" -c "import sys; print(sys.version_info[:2])" 2>/dev/null)
+        PY_MAJOR=$("$py" -c "import sys; print(sys.version_info[1])" 2>/dev/null)
+        if [ "$PY_MAJOR" -ge 10 ] 2>/dev/null; then
+            PYTHON="$(which "$py")"
+            break
+        fi
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    echo "❌ Python 3.10+ not found. Please install Python 3.10 or newer."
     exit 1
 fi
-echo "✅ Python 3 found: $(python3 --version)"
+echo "✅ Python found: $PYTHON ($($PYTHON --version))"
 
 # 2. Check Claude Code CLI
 if ! command -v claude &> /dev/null; then
@@ -26,7 +37,7 @@ echo "✅ Claude Code CLI found"
 # 3. Install Python dependencies
 echo ""
 echo "Installing Python dependencies..."
-pip3 install -r requirements.txt --quiet
+"$PYTHON" -m pip install -r requirements.txt --quiet
 echo "✅ Dependencies installed"
 
 # 4. Check .env
@@ -83,7 +94,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     <string>com.claude-agent.gateway</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$(which python3)</string>
+        <string>${PYTHON}</string>
         <string>${SCRIPT_DIR}/gateway.py</string>
     </array>
     <key>WorkingDirectory</key>
@@ -119,7 +130,7 @@ PLIST
     <string>com.claude-agent.scheduler</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$(which python3)</string>
+        <string>${PYTHON}</string>
         <string>${SCRIPT_DIR}/scheduler.py</string>
     </array>
     <key>WorkingDirectory</key>
