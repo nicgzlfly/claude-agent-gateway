@@ -50,7 +50,7 @@ def invoke_claude(prompt: str, timeout: int | None = None) -> str:
 
 
 def invoke_claude_stream(prompt: str, timeout: int | None = None) -> Generator[str, None, None]:
-    """Call Claude Code CLI with streaming output. Yields accumulated text chunks."""
+    """Call Claude Code CLI with streaming. Yields accumulated text as each token arrives."""
     if timeout is None:
         timeout = Config.CLAUDE_TIMEOUT
     workspace = Config.WORKSPACE_DIR
@@ -59,7 +59,12 @@ def invoke_claude_stream(prompt: str, timeout: int | None = None) -> Generator[s
 
     try:
         proc = subprocess.Popen(
-            ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"],
+            [
+                "claude", "-p", prompt,
+                "--output-format", "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -77,16 +82,23 @@ def invoke_claude_stream(prompt: str, timeout: int | None = None) -> Generator[s
             except json.JSONDecodeError:
                 continue
 
-            if event.get("type") == "assistant":
-                msg = event.get("message", {})
-                for block in msg.get("content", []):
-                    if block.get("type") == "text":
-                        accumulated = block["text"]
+            event_type = event.get("type")
+
+            # Token-level incremental streaming via --include-partial-messages
+            if event_type == "stream_event":
+                inner = event.get("event", {})
+                if inner.get("type") == "content_block_delta":
+                    delta = inner.get("delta", {})
+                    if delta.get("type") == "text_delta":
+                        accumulated += delta.get("text", "")
                         yield accumulated
-            elif event.get("type") == "result":
+
+            # Final result as fallback
+            elif event_type == "result":
                 result_text = event.get("result", "")
                 if result_text and result_text != accumulated:
                     yield result_text
+                    accumulated = result_text
 
         proc.wait(timeout=10)
 
